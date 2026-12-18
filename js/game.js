@@ -7,6 +7,7 @@ const PVP_KILLS = 15;     // これだけキルしたら勝ち
 const PVE_WAVES = 8;      // これだけ耐えたらクリア
 const PVE_LIVES = 10;     // チーム共有の残機
 const MAX_HP = 100;
+export const EMOTES = ['GG', 'ナイス！', 'ありがとう', 'こっち！', 'ヘルプ！', 'ダンス♪'];
 
 function rng(seed) {
   return () => { seed |= 0; seed = seed + 0x6D2B79F5 | 0; let t = Math.imul(seed ^ seed >>> 15, 1 | seed); t = t + Math.imul(t ^ t >>> 7, 61 | t) ^ t; return ((t ^ t >>> 14) >>> 0) / 4294967296; };
@@ -62,7 +63,9 @@ export function startGame(opt) {
   const flash = new THREE.PointLight(wColor, 0, 6); flash.position.set(0.22, -0.15, -0.8); camera.add(flash);
 
   // ---- 自分 ----
-  const me = { pos: new THREE.Vector3(), vy: 0, yaw: 0, pitch: 0, hp: MAX_HP, alive: true, ammo: W.mag, reloadT: 0, cool: 0, respawnT: 0, onGround: true };
+  const me = { pos: new THREE.Vector3(), vy: 0, yaw: 0, pitch: 0, hp: MAX_HP, alive: true, ammo: W.mag, reloadT: 0, cool: 0, respawnT: 0, onGround: true,
+    crouch: false, eye: 1.6, dashT: 0, dashCd: 0, dashDir: new THREE.Vector3() };
+  const DASH_CD = 2, DASH_TIME = 0.18, DASH_SPEED = 22;
   const spawn = () => {
     for (let k = 0; k < 50; k++) {
       const p = new THREE.Vector3((Math.random() - 0.5) * SIZE * 1.6, 0, (Math.random() - 0.5) * SIZE * 1.6);
@@ -86,7 +89,18 @@ export function startGame(opt) {
     head.position.set(0, 1.5, -0.3);
     g.add(body, head); scene.add(g); hitMeshes.push(body);
     const label = makeLabel(nm || '?'); label.position.y = 2.2; g.add(label);
-    return others[id] = { g, body, target: new THREE.Vector3(), yaw: 0, alive: true, name: nm || '?' };
+    return others[id] = { g, body, head, target: new THREE.Vector3(), yaw: 0, alive: true, crouch: false, spin: 0, bubble: null, name: nm || '?' };
+  }
+  // 頭の上の吹き出し（エモート）
+  function bubble(o, text) {
+    if (o.bubble) { o.g.remove(o.bubble.s); }
+    const c = document.createElement('canvas'); c.width = 512; c.height = 128;
+    const x = c.getContext('2d');
+    x.fillStyle = '#ffb52e'; x.beginPath(); x.roundRect(16, 12, 480, 92, 40); x.fill();
+    x.font = 'bold 56px sans-serif'; x.textAlign = 'center'; x.fillStyle = '#1a1200'; x.fillText(text, 256, 78);
+    const s = new THREE.Sprite(new THREE.SpriteMaterial({ map: new THREE.CanvasTexture(c), depthTest: false }));
+    s.scale.set(2.4, 0.6, 1); s.position.y = 2.8; o.g.add(s);
+    o.bubble = { s, t: 3 };
   }
   function makeLabel(text) {
     const c = document.createElement('canvas'); c.width = 256; c.height = 64;
@@ -127,11 +141,91 @@ export function startGame(opt) {
   // ---- 入力 ----
   const keys = {};
   let mouseDown = false, running = true, showBoard = false;
+  const touch = matchMedia('(pointer: coarse)').matches || navigator.maxTouchPoints > 0 && !matchMedia('(pointer: fine)').matches;
+  const tMove = { x: 0, y: 0 };
+  let tCrouch = false;
+  root.classList.toggle('touch', touch);
+  const active = () => touch || document.pointerLockElement === canvas;
   const onKey = e => {
-    keys[e.code] = e.type === 'keydown';
-    if (e.code === 'KeyR' && e.type === 'keydown') reload();
-    if (e.code === 'Tab') { e.preventDefault(); showBoard = e.type === 'keydown'; }
+    const down = e.type === 'keydown';
+    keys[e.code] = down;
+    if (!down || e.repeat) { if (e.code === 'Tab') { e.preventDefault(); showBoard = false; } return; }
+    if (e.code === 'KeyR') reload();
+    if (e.code === 'KeyQ') dash();
+    if (e.code === 'Tab') { e.preventDefault(); showBoard = true; }
+    const n = parseInt(e.key);
+    if (n >= 1 && n <= EMOTES.length) emote(n - 1);
   };
+
+  // ---- ダッシュ ----
+  function dash() {
+    if (!me.alive || me.dashCd > 0) return;
+    const f = (keys.KeyW ? 1 : 0) - (keys.KeyS ? 1 : 0) - tMove.y, s = (keys.KeyD ? 1 : 0) - (keys.KeyA ? 1 : 0) + tMove.x;
+    let dx = -Math.sin(me.yaw) * f + Math.cos(me.yaw) * s, dz = -Math.cos(me.yaw) * f - Math.sin(me.yaw) * s;
+    if (Math.hypot(dx, dz) < 0.1) { dx = -Math.sin(me.yaw); dz = -Math.cos(me.yaw); }
+    me.dashDir.set(dx, 0, dz).normalize();
+    me.dashT = DASH_TIME; me.dashCd = DASH_CD;
+  }
+
+  // ---- エモート ----
+  function emote(i) {
+    const e = EMOTES[i];
+    net.send({ t: 'emo', i });
+    const d = hud('myEmote'); d.textContent = e; d.classList.remove('on'); void d.offsetWidth; d.classList.add('on');
+    hud('emoteMenu').hidden = true;
+  }
+  hud('emoteMenu').innerHTML = EMOTES.map((e, i) => `<button data-i="${i}"><small>${i + 1}</small>${e}</button>`).join('');
+  hud('emoteMenu').onclick = e => { const b = e.target.closest('button'); if (b) emote(+b.dataset.i); };
+
+  // ---- スマホ操作 ----
+  const tc = {};
+  function bindHold(id, on, off) {
+    const el = hud(id);
+    el.ontouchstart = e => { e.preventDefault(); e.stopPropagation(); on(); };
+    el.ontouchend = el.ontouchcancel = e => { e.preventDefault(); off?.(); };
+  }
+  if (touch) {
+    hud('lockHint').hidden = true;
+    bindHold('tFire', () => mouseDown = true, () => mouseDown = false);
+    bindHold('tJump', () => keys.Space = true, () => keys.Space = false);
+    bindHold('tDash', dash);
+    bindHold('tReload', reload);
+    bindHold('tCrouch', () => { tCrouch = !tCrouch; hud('tCrouch').classList.toggle('on', tCrouch); });
+    bindHold('tEmote', () => hud('emoteMenu').hidden = !hud('emoteMenu').hidden);
+    bindHold('tBoard', () => showBoard = true, () => showBoard = false);
+    const stick = hud('stick'), knob = hud('knob');
+    canvas.ontouchstart = stick.ontouchstart = e => {
+      for (const t of e.changedTouches) {
+        if (t.clientX < innerWidth * 0.4 && tc.move == null) {
+          tc.move = t.identifier; tc.mx = t.clientX; tc.my = t.clientY;
+          stick.style.left = t.clientX + 'px'; stick.style.top = t.clientY + 'px'; stick.classList.add('on');
+        } else if (tc.look == null) { tc.look = t.identifier; tc.lx = t.clientX; tc.ly = t.clientY; }
+      }
+      e.preventDefault();
+    };
+    canvas.ontouchmove = stick.ontouchmove = e => {
+      for (const t of e.changedTouches) {
+        if (t.identifier === tc.move) {
+          let dx = t.clientX - tc.mx, dy = t.clientY - tc.my;
+          const l = Math.hypot(dx, dy), max = 50;
+          if (l > max) { dx *= max / l; dy *= max / l; }
+          tMove.x = dx / max; tMove.y = dy / max;
+          knob.style.transform = `translate(${dx}px, ${dy}px)`;
+        } else if (t.identifier === tc.look) {
+          me.yaw -= (t.clientX - tc.lx) * 0.006; me.pitch -= (t.clientY - tc.ly) * 0.006;
+          me.pitch = Math.max(-1.5, Math.min(1.5, me.pitch));
+          tc.lx = t.clientX; tc.ly = t.clientY;
+        }
+      }
+      e.preventDefault();
+    };
+    canvas.ontouchend = canvas.ontouchcancel = stick.ontouchend = e => {
+      for (const t of e.changedTouches) {
+        if (t.identifier === tc.move) { tc.move = null; tMove.x = tMove.y = 0; knob.style.transform = ''; stick.classList.remove('on'); }
+        if (t.identifier === tc.look) tc.look = null;
+      }
+    };
+  }
   const onMove = e => {
     if (document.pointerLockElement !== canvas) return;
     me.yaw -= e.movementX * 0.0022; me.pitch -= e.movementY * 0.0022;
@@ -225,9 +319,14 @@ export function startGame(opt) {
   // ---- 受信 ----
   net.on('st', (m, pid) => {
     const o = otherOf(pid, m.n);
-    o.target.fromArray(m.p); o.yaw = m.y; o.alive = m.a;
+    o.target.fromArray(m.p); o.yaw = m.y; o.alive = m.a; o.crouch = !!m.c;
     o.g.visible = m.a;
     scores[pid] ||= { name: m.n, kills: 0, deaths: 0 };
+  });
+  net.on('emo', (m, pid) => {
+    const o = others[pid]; const e = EMOTES[m.i]; if (!o || !e) return;
+    bubble(o, e);
+    if (e.startsWith('ダンス')) o.spin = 2.5;
   });
   net.on('shot', m => { for (const [a, b] of m.lines) tracer(new THREE.Vector3(...a), new THREE.Vector3(...b), m.c); });
   net.on('hit', (m, pid) => takeDamage(m.dmg, m.enemy ? null : pid));
@@ -289,13 +388,21 @@ export function startGame(opt) {
 
     // 自分
     if (me.alive) {
-      const f = (keys.KeyW ? 1 : 0) - (keys.KeyS ? 1 : 0), s = (keys.KeyD ? 1 : 0) - (keys.KeyA ? 1 : 0);
-      const sp = (keys.ShiftLeft ? 8 : 5.5) * dt;
+      // しゃがみ（C / 左Ctrl を押している間、スマホは切り替え）
+      me.crouch = !!(keys.KeyC || keys.ControlLeft || tCrouch);
+      me.eye += ((me.crouch ? 1.0 : 1.6) - me.eye) * Math.min(1, dt * 14);
+      const f = (keys.KeyW ? 1 : 0) - (keys.KeyS ? 1 : 0) - tMove.y, s = (keys.KeyD ? 1 : 0) - (keys.KeyA ? 1 : 0) + tMove.x;
+      const amt = Math.min(1, Math.hypot(f, s));
+      const sprint = (keys.ShiftLeft || (touch && amt > 0.95)) && !me.crouch;
+      const sp = (me.crouch ? 2.8 : sprint ? 8 : 5.5) * dt * amt;
       const fx = -Math.sin(me.yaw), fz = -Math.cos(me.yaw);
       let mx = fx * f + Math.cos(me.yaw) * s, mz = fz * f - Math.sin(me.yaw) * s;
       const l = Math.hypot(mx, mz) || 1;
-      me.pos.x += mx / l * sp * (f || s ? 1 : 0); me.pos.z += mz / l * sp * (f || s ? 1 : 0);
-      if (keys.Space && me.onGround) { me.vy = 6.5; me.onGround = false; }
+      me.pos.x += mx / l * sp; me.pos.z += mz / l * sp;
+      // ダッシュ（Q）
+      me.dashCd = Math.max(0, me.dashCd - dt);
+      if (me.dashT > 0) { me.dashT -= dt; me.pos.addScaledVector(me.dashDir, DASH_SPEED * dt); }
+      if (keys.Space && me.onGround && !me.crouch) { me.vy = 6.5; me.onGround = false; }
       me.vy -= 18 * dt; me.pos.y += me.vy * dt;
       const g = collide(me.pos, me.vy);
       if (me.pos.y <= g) { me.pos.y = g; me.vy = 0; me.onGround = true; } else me.onGround = false;
@@ -303,7 +410,7 @@ export function startGame(opt) {
 
       me.cool -= dt;
       if (me.reloadT > 0) { me.reloadT -= dt; if (me.reloadT <= 0) { me.reloadT = 0; me.ammo = W.mag; } }
-      else if (mouseDown && me.cool <= 0 && me.ammo > 0 && document.pointerLockElement === canvas) {
+      else if (mouseDown && me.cool <= 0 && me.ammo > 0 && active()) {
         shoot();
         if (W.rate < 2) mouseDown = false; // 単発系は押し直し
       }
@@ -311,7 +418,7 @@ export function startGame(opt) {
       me.respawnT -= dt;
       if (me.respawnT <= 0 && !(mode === 'pve' && pve.lives <= 0)) spawn();
     }
-    camera.position.set(me.pos.x, me.pos.y + 1.6, me.pos.z);
+    camera.position.set(me.pos.x, me.pos.y + me.eye, me.pos.z);
     camera.rotation.set(me.pitch, me.yaw, 0, 'YXZ');
     gun.position.z += (-0.45 - gun.position.z) * Math.min(1, dt * 14);
     flash.intensity *= 0.6;
@@ -320,7 +427,14 @@ export function startGame(opt) {
     // 他プレイヤー
     for (const o of Object.values(others)) {
       o.g.position.lerp(o.target, Math.min(1, dt * 12));
-      o.g.rotation.y = o.yaw;
+      // しゃがみ・ダンス・吹き出し
+      const sy = o.crouch ? 0.65 : 1;
+      o.body.scale.y += (sy - o.body.scale.y) * Math.min(1, dt * 12);
+      o.body.position.y = 0.9 * o.body.scale.y;
+      o.head.position.y = 1.5 * o.body.scale.y;
+      if (o.spin > 0) { o.spin -= dt; o.g.rotation.y = o.yaw + (2.5 - o.spin) * 8; o.g.position.y = o.target.y + Math.abs(Math.sin(o.spin * 8)) * 0.3; }
+      else o.g.rotation.y = o.yaw;
+      if (o.bubble && (o.bubble.t -= dt) <= 0) { o.g.remove(o.bubble.s); o.bubble = null; }
     }
 
     // 敵
@@ -363,7 +477,7 @@ export function startGame(opt) {
     sendT -= dt;
     if (sendT <= 0) {
       sendT = 1 / 15;
-      net.send({ t: 'st', n: name, p: me.pos.toArray().map(v => +v.toFixed(2)), y: +me.yaw.toFixed(2), a: me.alive });
+      net.send({ t: 'st', n: name, p: me.pos.toArray().map(v => +v.toFixed(2)), y: +me.yaw.toFixed(2), a: me.alive, c: me.crouch });
       if (mode === 'pve' && isHost) net.send({ t: 'es', w: pve.wave, l: pve.lives, e: Object.entries(enemies).map(([id, e]) => [id, +e.pos.x.toFixed(2), +e.pos.z.toFixed(2), Math.round(e.hp), e.max]) });
     }
 
@@ -386,6 +500,8 @@ export function startGame(opt) {
     hud('wname').textContent = weapon.name;
     hud('wname').style.color = RARITIES[weapon.r].color;
     hud('dead').hidden = me.alive;
+    hud('dashBar').style.width = (1 - me.dashCd / DASH_CD) * 100 + '%';
+    hud('dashBox').classList.toggle('ready', me.dashCd === 0);
     hud('dead').textContent = mode === 'pve' && pve.lives <= 0 ? '全滅…' : `復活まで ${Math.ceil(Math.max(0, me.respawnT))}`;
     if (mode === 'pvp') {
       const t = Math.max(0, Math.ceil(timeLeft));
@@ -415,9 +531,12 @@ export function startGame(opt) {
     removeEventListener('keydown', onKey); removeEventListener('keyup', onKey);
     removeEventListener('mousemove', onMove); canvas.removeEventListener('mousedown', onDown); removeEventListener('mouseup', onUp);
     document.removeEventListener('pointerlockchange', onLock);
-    for (const t of ['st', 'shot', 'hit', 'dead', 'ehit', 'ekill', 'es', 'lives', 'pveEnd', 'leave']) delete net.handlers[t];
+    for (const t of ['emo', 'st', 'shot', 'hit', 'dead', 'ehit', 'ekill', 'es', 'lives', 'pveEnd', 'leave']) delete net.handlers[t];
     if (document.pointerLockElement) document.exitPointerLock();
     renderer.dispose();
+    for (const id of ['tFire', 'tJump', 'tDash', 'tReload', 'tCrouch', 'tEmote', 'tBoard']) { const el = hud(id); el.ontouchstart = el.ontouchend = el.ontouchcancel = null; }
+    canvas.ontouchstart = canvas.ontouchmove = canvas.ontouchend = canvas.ontouchcancel = null;
+    hud('emoteMenu').hidden = true;
     root.hidden = true;
     const ranking = Object.values(scores).sort((a, b) => b.kills - a.kills);
     onEnd({ reason, mode, kills: myScore.kills, deaths: myScore.deaths, wave: pve.wave, win: mode === 'pvp' ? ranking[0] === myScore : reason === 'clear', board: boardHtml() });

@@ -3,7 +3,7 @@ import { RARITIES, TYPES, loadSave, save, roll, stats, oneIn } from './gacha.js'
 import { Net } from './net.js';
 import { startGame, esc } from './game.js';
 
-export const VERSION = '0.1.0';
+export const VERSION = '0.2.0';
 const ROLL_CD = 1.2; // ガチャの待ち時間（秒）
 
 const $ = id => document.getElementById(id);

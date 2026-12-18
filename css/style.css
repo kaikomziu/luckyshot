@@ -85,6 +85,11 @@ input:focus { border-color: var(--y); }
 .mode i { grid-row: span 2; font-style: normal; font-family: var(--disp); font-size: 22px; width: 58px; height: 46px; display: grid; place-items: center; border-radius: 4px; transform: skewX(-8deg); }
 .mode.pvp i { background: linear-gradient(#ff6b8b, #d8244a); }
 .mode.pve i { background: linear-gradient(#5fef9b, #17a35a); }
+.mode.bot i { background: linear-gradient(#c58bff, #7a2fe0); }
+.diffs { display: flex; gap: 6px; align-items: center; font-size: 12px; }
+.diffs span { margin-right: auto; opacity: .85; }
+.diffs button { background: #0007; border: 2px solid #ffffff30; border-radius: 30px; padding: 4px 12px; font-size: 12px; }
+.diffs button.on { background: var(--y); color: #2a1e00; border-color: var(--y); }
 .mode b { font-size: 15px; }
 .mode small { font-size: 11px; font-weight: 500; opacity: .8; }
 .mode.on { border-color: var(--y); background: #0a1a6acc; }

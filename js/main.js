@@ -3,13 +3,13 @@ import { RARITIES, TYPES, loadSave, save, roll, stats, oneIn } from './gacha.js'
 import { Net } from './net.js';
 import { startGame, esc } from './game.js';
 
-export const VERSION = '0.4.0';
+export const VERSION = '0.5.0';
 const ROLL_CD = 1.2; // ガチャの待ち時間（秒）
 
 const $ = id => document.getElementById(id);
 const S = loadSave();
 const net = new Net();
-let mode = 'pvp', cd = 0, auto = false, inGame = false;
+let mode = 'pvp', diff = localStorage.getItem('luckyshot.diff') || 'normal', cd = 0, auto = false, inGame = false;
 
 $('ver').textContent = 'v' + VERSION;
 $('name').value = S.name;
@@ -140,12 +140,15 @@ $('joinBtn').onclick = () => { const c = $('codeIn').value.trim(); if (c) joinPa
 $('leaveBtn').onclick = async () => { await net.leave(); renderParty(); };
 $('copyBtn').onclick = () => navigator.clipboard?.writeText(net.code);
 for (const b of document.querySelectorAll('[data-mode]')) b.onclick = () => { mode = b.dataset.mode; renderParty(); };
+for (const b of document.querySelectorAll('[data-diff]')) b.onclick = () => { diff = b.dataset.diff; localStorage.setItem('luckyshot.diff', diff); renderParty(); };
 
 net.onMembers = renderParty;
 function renderParty() {
   const inP = net.inParty;
   $('partyOut').hidden = inP; $('partyIn').hidden = !inP;
   for (const b of document.querySelectorAll('[data-mode]')) b.classList.toggle('on', b.dataset.mode === mode);
+  for (const b of document.querySelectorAll('[data-diff]')) b.classList.toggle('on', b.dataset.diff === diff);
+  $('diffRow').hidden = mode !== 'bot';
   // ロビーの4人分の枠
   const list = inP ? Object.entries(net.members) : [[net.id, { name: S.name, weapon: curWeapon().name }]];
   $('slots').innerHTML = Array.from({ length: 4 }, (_, i) => {
@@ -165,14 +168,14 @@ function renderParty() {
   $('startBtn').disabled = !net.isLeader;
 }
 $('startBtn').onclick = () => {
-  const info = { mode, seed: Math.floor(Math.random() * 1e9) };
+  const info = { mode, diff, humans: net.inParty ? Object.keys(net.members).length : 1, seed: Math.floor(Math.random() * 1e9) };
   if (net.inParty) net.startMatch(info); else net.onStart(info);
 };
 net.onStart = info => {
   if (inGame) return;
   inGame = true; auto = false; $('autoBtn').classList.remove('on');
   $('home').hidden = true;
-  startGame({ net, mode: info.mode, seed: info.seed, weapon: curWeapon(), name: S.name, onEnd });
+  startGame({ net, mode: info.mode, diff: info.diff, humans: info.humans, seed: info.seed, weapon: curWeapon(), name: S.name, onEnd });
 };
 
 function onEnd(r) {
@@ -180,7 +183,7 @@ function onEnd(r) {
   $('home').hidden = false;
   const gain = r.reason === 'quit' ? 0 : Math.min(20, r.kills + (r.win ? 3 : 0));
   S.boosts += gain; save(S); render();
-  const title = r.reason === 'quit' ? '途中で抜けました' : r.mode === 'pvp' ? (r.win ? '優勝！' : '試合終了') : (r.win ? 'クリア！' : `WAVE ${r.wave} で全滅`);
+  const title = r.reason === 'quit' ? '途中で抜けました' : r.mode !== 'pve' ? (r.win ? '優勝！' : '試合終了') : (r.win ? 'クリア！' : `WAVE ${r.wave} で全滅`);
   $('resTitle').textContent = title;
   showTab('lobby');
   $('resBody').innerHTML = `${r.board}<p>${r.kills} キル → ラックブースト <b>+${gain}</b> 回（運 ×3）</p>`;

@@ -59,6 +59,11 @@ export function startGame(opt) {
   const gb = new THREE.Mesh(new THREE.BoxGeometry(0.09, 0.11, 0.55), new THREE.MeshStandardMaterial({ color: '#222', metalness: 0.6, roughness: 0.4 }));
   const gl = new THREE.Mesh(new THREE.BoxGeometry(0.1, 0.03, 0.4), new THREE.MeshStandardMaterial({ color: wColor, emissive: wColor, emissiveIntensity: 0.8 }));
   gl.position.set(0, 0.07, -0.02);
+  if (W.melee) {
+    // 近接武器は刃の形にする
+    gb.geometry = new THREE.BoxGeometry(0.05, 0.05, 0.25); gb.position.z = 0.12;
+    gl.geometry = new THREE.BoxGeometry(0.03, 0.1, W.range * 0.22); gl.position.set(0, 0, -W.range * 0.11);
+  }
   gun.add(gb, gl); gun.scale.setScalar(0.6); gun.position.set(0.2, -0.17, -0.45); camera.add(gun);
   const flash = new THREE.PointLight(wColor, 0, 6); flash.position.set(0.22, -0.15, -0.8); camera.add(flash);
 
@@ -250,6 +255,7 @@ export function startGame(opt) {
     scene.add(l); tracers.push({ l, t: 0.08 });
   }
   function shoot() {
+    if (W.melee) return swing();
     me.ammo--; me.cool = 1 / W.rate; flash.intensity = 3;
     gun.position.z = -0.38;
     const origin = camera.getWorldPosition(new THREE.Vector3());
@@ -275,6 +281,25 @@ export function startGame(opt) {
       if (isHost) damageEnemy(eid, dmg, net.id); else net.sendTo(net.leaderId, { t: 'ehit', eid, dmg });
     }
     if (me.ammo <= 0) reload();
+  }
+  // 近接：前方に扇状にレイを出し、当たった相手に1回ずつダメージ
+  let swingT = 0;
+  function swing() {
+    me.cool = 1 / W.rate; swingT = 0.25;
+    const origin = camera.getWorldPosition(new THREE.Vector3());
+    const hitP = new Set(), hitE = new Set();
+    for (const a of [-0.35, -0.17, 0, 0.17, 0.35]) {
+      const dir = new THREE.Vector3(0, 0, -1).applyEuler(new THREE.Euler(me.pitch, me.yaw + a, 0, 'YXZ'));
+      ray.set(origin, dir); ray.far = W.range;
+      const hit = ray.intersectObjects(hitMeshes, false).find(h => h.object.userData.player !== net.id);
+      if (!hit) continue;
+      const u = hit.object.userData;
+      if (u.player && mode === 'pvp' && others[u.player]?.alive) hitP.add(u.player);
+      if (u.enemy) hitE.add(u.enemy);
+    }
+    net.send({ t: 'swing' });
+    for (const pid of hitP) { net.sendTo(pid, { t: 'hit', dmg: W.dmg }); hitMark(); }
+    for (const eid of hitE) { hitMark(); if (isHost) damageEnemy(eid, W.dmg, net.id); else net.sendTo(net.leaderId, { t: 'ehit', eid, dmg: W.dmg }); }
   }
   function hitMark() { const h = hud('hitmark'); h.classList.remove('on'); void h.offsetWidth; h.classList.add('on'); }
 
@@ -394,7 +419,7 @@ export function startGame(opt) {
       const f = (keys.KeyW ? 1 : 0) - (keys.KeyS ? 1 : 0) - tMove.y, s = (keys.KeyD ? 1 : 0) - (keys.KeyA ? 1 : 0) + tMove.x;
       const amt = Math.min(1, Math.hypot(f, s));
       const sprint = (keys.ShiftLeft || (touch && amt > 0.95)) && !me.crouch;
-      const sp = (me.crouch ? 2.8 : sprint ? 8 : 5.5) * dt * amt;
+      const sp = (me.crouch ? 2.8 : sprint ? 8 : 5.5) * W.speed * dt * amt;
       const fx = -Math.sin(me.yaw), fz = -Math.cos(me.yaw);
       let mx = fx * f + Math.cos(me.yaw) * s, mz = fz * f - Math.sin(me.yaw) * s;
       const l = Math.hypot(mx, mz) || 1;
@@ -421,6 +446,7 @@ export function startGame(opt) {
     camera.position.set(me.pos.x, me.pos.y + me.eye, me.pos.z);
     camera.rotation.set(me.pitch, me.yaw, 0, 'YXZ');
     gun.position.z += (-0.45 - gun.position.z) * Math.min(1, dt * 14);
+    if (swingT > 0) { swingT -= dt; const k = Math.max(0, swingT) / 0.25; gun.rotation.set(-Math.sin(k * Math.PI) * 1.2, Math.sin(k * Math.PI) * 0.6, 0); }
     flash.intensity *= 0.6;
     gun.visible = me.alive;
 
@@ -496,7 +522,7 @@ export function startGame(opt) {
   function drawHud() {
     hud('hpBar').style.width = me.hp + '%';
     hud('hpText').textContent = Math.ceil(me.hp);
-    hud('ammo').textContent = me.reloadT > 0 ? 'RELOAD' : `${me.ammo} / ${W.mag}`;
+    hud('ammo').textContent = W.melee ? '近接' : me.reloadT > 0 ? 'RELOAD' : `${me.ammo} / ${W.mag}`;
     hud('wname').textContent = weapon.name;
     hud('wname').style.color = RARITIES[weapon.r].color;
     hud('dead').hidden = me.alive;

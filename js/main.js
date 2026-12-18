@@ -3,7 +3,7 @@ import { RARITIES, TYPES, loadSave, save, roll, stats, oneIn } from './gacha.js'
 import { Net } from './net.js';
 import { startGame, esc } from './game.js';
 
-export const VERSION = '0.2.0';
+export const VERSION = '0.3.0';
 const ROLL_CD = 1.2; // ガチャの待ち時間（秒）
 
 const $ = id => document.getElementById(id);
@@ -85,12 +85,12 @@ function render() {
   S.equip = eq.id;
   const st = stats(eq);
   $('equip').style.setProperty('--c', RARITIES[eq.r].color);
-  $('equip').innerHTML = `<div class="en">${esc(eq.name)}</div><div class="er">${RARITIES[eq.r].name} · ${TYPES[eq.type].name}</div>
-    <div class="es"><span>威力 ${st.dmg}${st.pellets > 1 ? '×' + st.pellets : ''}</span><span>連射 ${st.rate}/秒</span><span>弾 ${st.mag}</span><span>リロード ${st.reload.toFixed(1)}秒</span></div>`;
+  $('equip').innerHTML = `<div class="en">${esc(eq.name)}</div><div class="er">${RARITIES[eq.r].name} · ${TYPES[eq.type].cat}</div>
+    <div class="es"><span>威力 ${st.dmg}${st.pellets > 1 ? '×' + st.pellets : ''}</span><span>連射 ${st.rate}/秒</span>${st.melee ? `<span>間合い ${st.range}m</span><span>移動 ×${st.speed}</span>` : `<span>弾 ${st.mag}</span><span>リロード ${st.reload.toFixed(1)}秒</span>`}</div>`;
 
   const sorted = [...S.inv].sort((a, b) => b.r - a.r);
   $('inv').innerHTML = sorted.map(w => `<button class="item${w.id === S.equip ? ' eq' : ''}" data-id="${w.id}" style="--c:${RARITIES[w.r].color}">
-    <b>${esc(w.name)}</b><small>${RARITIES[w.r].name}</small></button>`).join('');
+    <b>${esc(w.name)}</b><small>${RARITIES[w.r].name} · ${TYPES[w.type].cat}</small></button>`).join('');
   $('invCount').textContent = `${S.inv.length} / 120`;
 }
 $('inv').onclick = e => {

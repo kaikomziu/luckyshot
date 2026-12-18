@@ -1,0 +1,430 @@
+// FPS 本体（three.js）。PvP（FFA）と協力 PvE
+import * as THREE from 'three';
+import { RARITIES, stats } from './gacha.js';
+
+const PVP_TIME = 180;     // PvP の試合時間（秒）
+const PVP_KILLS = 15;     // これだけキルしたら勝ち
+const PVE_WAVES = 8;      // これだけ耐えたらクリア
+const PVE_LIVES = 10;     // チーム共有の残機
+const MAX_HP = 100;
+
+function rng(seed) {
+  return () => { seed |= 0; seed = seed + 0x6D2B79F5 | 0; let t = Math.imul(seed ^ seed >>> 15, 1 | seed); t = t + Math.imul(t ^ t >>> 7, 61 | t) ^ t; return ((t ^ t >>> 14) >>> 0) / 4294967296; };
+}
+
+export function startGame(opt) {
+  const { net, mode, seed, weapon, name, onEnd } = opt;
+  const W = stats(weapon);
+  const wColor = new THREE.Color(RARITIES[weapon.r].color);
+  const root = document.getElementById('game');
+  const canvas = document.getElementById('view');
+  const hud = id => document.getElementById(id);
+  root.hidden = false;
+
+  // ---- シーン ----
+  const renderer = new THREE.WebGLRenderer({ canvas, antialias: true });
+  renderer.setPixelRatio(Math.min(devicePixelRatio, 2));
+  const scene = new THREE.Scene();
+  scene.background = new THREE.Color('#0d1016');
+  scene.fog = new THREE.Fog('#0d1016', 30, 90);
+  const camera = new THREE.PerspectiveCamera(75, 1, 0.05, 300);
+  scene.add(camera);
+  scene.add(new THREE.HemisphereLight('#bcd', '#223', 1.1));
+  const sun = new THREE.DirectionalLight('#fff', 1.2); sun.position.set(20, 40, 10); scene.add(sun);
+
+  const solids = [];   // 当たり判定のある箱 { min, max, mesh }
+  const hitMeshes = []; // レイの当たり先
+  const R = rng(seed);
+  const SIZE = 36;
+  const floor = new THREE.Mesh(new THREE.PlaneGeometry(SIZE * 2, SIZE * 2), new THREE.MeshStandardMaterial({ color: '#1c222c' }));
+  floor.rotation.x = -Math.PI / 2; scene.add(floor); hitMeshes.push(floor);
+  const grid = new THREE.GridHelper(SIZE * 2, 36, '#2b3442', '#232a35'); grid.position.y = 0.01; scene.add(grid);
+  function box(x, z, w, d, h, color) {
+    const m = new THREE.Mesh(new THREE.BoxGeometry(w, h, d), new THREE.MeshStandardMaterial({ color }));
+    m.position.set(x, h / 2, z); scene.add(m); hitMeshes.push(m);
+    solids.push({ min: new THREE.Vector3(x - w / 2, 0, z - d / 2), max: new THREE.Vector3(x + w / 2, h, z + d / 2) });
+  }
+  box(0, -SIZE, SIZE * 2, 1, 6, '#2a3140'); box(0, SIZE, SIZE * 2, 1, 6, '#2a3140');
+  box(-SIZE, 0, 1, SIZE * 2, 6, '#2a3140'); box(SIZE, 0, 1, SIZE * 2, 6, '#2a3140');
+  for (let i = 0; i < 34; i++) {
+    const x = (R() - 0.5) * SIZE * 1.7, z = (R() - 0.5) * SIZE * 1.7;
+    if (Math.hypot(x, z) < 4) continue;
+    const tall = R() < 0.4;
+    box(x, z, 1.5 + R() * 3, 1.5 + R() * 3, tall ? 3 + R() * 3 : 1 + R() * 0.4, tall ? '#3a4458' : '#6b5638');
+  }
+
+  // ---- 手元の銃 ----
+  const gun = new THREE.Group();
+  const gb = new THREE.Mesh(new THREE.BoxGeometry(0.09, 0.11, 0.55), new THREE.MeshStandardMaterial({ color: '#222', metalness: 0.6, roughness: 0.4 }));
+  const gl = new THREE.Mesh(new THREE.BoxGeometry(0.1, 0.03, 0.4), new THREE.MeshStandardMaterial({ color: wColor, emissive: wColor, emissiveIntensity: 0.8 }));
+  gl.position.set(0, 0.07, -0.02);
+  gun.add(gb, gl); gun.scale.setScalar(0.6); gun.position.set(0.2, -0.17, -0.45); camera.add(gun);
+  const flash = new THREE.PointLight(wColor, 0, 6); flash.position.set(0.22, -0.15, -0.8); camera.add(flash);
+
+  // ---- 自分 ----
+  const me = { pos: new THREE.Vector3(), vy: 0, yaw: 0, pitch: 0, hp: MAX_HP, alive: true, ammo: W.mag, reloadT: 0, cool: 0, respawnT: 0, onGround: true };
+  const spawn = () => {
+    for (let k = 0; k < 50; k++) {
+      const p = new THREE.Vector3((Math.random() - 0.5) * SIZE * 1.6, 0, (Math.random() - 0.5) * SIZE * 1.6);
+      if (!solids.some(s => p.x > s.min.x - 0.6 && p.x < s.max.x + 0.6 && p.z > s.min.z - 0.6 && p.z < s.max.z + 0.6)) { me.pos.copy(p); break; }
+    }
+    me.vy = 0; me.hp = MAX_HP; me.alive = true; me.ammo = W.mag; me.reloadT = 0;
+  };
+  spawn();
+
+  // ---- 他プレイヤー ----
+  const others = {}; // id -> { mesh, target, yaw, hp, alive, name }
+  const scores = {}; // id -> { name, kills, deaths }
+  const myScore = scores[net.id] = { name, kills: 0, deaths: 0 };
+  function otherOf(id, nm) {
+    if (others[id]) return others[id];
+    const color = new THREE.Color().setHSL((parseInt(id, 36) % 360) / 360, 0.6, 0.55);
+    const g = new THREE.Group();
+    const body = new THREE.Mesh(new THREE.CapsuleGeometry(0.4, 1.0, 4, 8), new THREE.MeshStandardMaterial({ color }));
+    body.position.y = 0.9; body.userData = { player: id };
+    const head = new THREE.Mesh(new THREE.BoxGeometry(0.5, 0.18, 0.2), new THREE.MeshStandardMaterial({ color: '#111' }));
+    head.position.set(0, 1.5, -0.3);
+    g.add(body, head); scene.add(g); hitMeshes.push(body);
+    const label = makeLabel(nm || '?'); label.position.y = 2.2; g.add(label);
+    return others[id] = { g, body, target: new THREE.Vector3(), yaw: 0, alive: true, name: nm || '?' };
+  }
+  function makeLabel(text) {
+    const c = document.createElement('canvas'); c.width = 256; c.height = 64;
+    const x = c.getContext('2d'); x.font = 'bold 30px sans-serif'; x.textAlign = 'center'; x.fillStyle = '#fff'; x.fillText(text.slice(0, 14), 128, 42);
+    const s = new THREE.Sprite(new THREE.SpriteMaterial({ map: new THREE.CanvasTexture(c), depthTest: false }));
+    s.scale.set(1.6, 0.4, 1); return s;
+  }
+
+  // ---- 敵（PvE、ホストが動かす） ----
+  const isHost = net.isLeader;
+  const enemies = {}; // id -> { g, body, pos, hp, max, atk }
+  const pve = { wave: 0, lives: PVE_LIVES, waveT: 3, eid: 0, over: false };
+  function enemyMesh(id, max) {
+    const g = new THREE.Group();
+    const body = new THREE.Mesh(new THREE.BoxGeometry(0.9, 1.6, 0.9), new THREE.MeshStandardMaterial({ color: max > 200 ? '#c0392b' : '#8e44ad', emissive: '#300', emissiveIntensity: 0.4 }));
+    body.position.y = 0.8; body.userData = { enemy: id };
+    g.add(body); scene.add(g); hitMeshes.push(body);
+    return { g, body, pos: new THREE.Vector3(), hp: max, max, atk: 0 };
+  }
+  function removeEnemy(id) {
+    const e = enemies[id]; if (!e) return;
+    scene.remove(e.g); hitMeshes.splice(hitMeshes.indexOf(e.body), 1); delete enemies[id];
+  }
+  function spawnWave() {
+    pve.wave++;
+    const n = 4 + pve.wave * 2 + Object.keys(others).length * 2;
+    for (let i = 0; i < n; i++) {
+      const id = 'e' + (pve.eid++);
+      const boss = pve.wave % 4 === 0 && i === 0;
+      const max = boss ? 400 + pve.wave * 60 : 60 + pve.wave * 15;
+      const e = enemies[id] = enemyMesh(id, max);
+      const a = Math.random() * Math.PI * 2;
+      e.pos.set(Math.cos(a) * (SIZE - 3), 0, Math.sin(a) * (SIZE - 3));
+    }
+    feed(`WAVE ${pve.wave}`);
+  }
+
+  // ---- 入力 ----
+  const keys = {};
+  let mouseDown = false, running = true, showBoard = false;
+  const onKey = e => {
+    keys[e.code] = e.type === 'keydown';
+    if (e.code === 'KeyR' && e.type === 'keydown') reload();
+    if (e.code === 'Tab') { e.preventDefault(); showBoard = e.type === 'keydown'; }
+  };
+  const onMove = e => {
+    if (document.pointerLockElement !== canvas) return;
+    me.yaw -= e.movementX * 0.0022; me.pitch -= e.movementY * 0.0022;
+    me.pitch = Math.max(-1.5, Math.min(1.5, me.pitch));
+  };
+  const onDown = e => { if (document.pointerLockElement !== canvas) { canvas.requestPointerLock()?.catch?.(() => {}); return; } if (e.button === 0) mouseDown = true; };
+  const onUp = e => { if (e.button === 0) mouseDown = false; };
+  const onLock = () => { hud('lockHint').hidden = document.pointerLockElement === canvas; };
+  addEventListener('keydown', onKey); addEventListener('keyup', onKey);
+  addEventListener('mousemove', onMove); canvas.addEventListener('mousedown', onDown); addEventListener('mouseup', onUp);
+  document.addEventListener('pointerlockchange', onLock);
+  hud('quitBtn').onclick = () => finish('quit');
+
+  function reload() { if (me.reloadT > 0 || me.ammo === W.mag || !me.alive) return; me.reloadT = W.reload; }
+
+  // ---- 弾道 ----
+  const ray = new THREE.Raycaster();
+  const tracers = [];
+  function tracer(from, to, color) {
+    const geo = new THREE.BufferGeometry().setFromPoints([from, to]);
+    const l = new THREE.Line(geo, new THREE.LineBasicMaterial({ color, transparent: true, opacity: 0.9 }));
+    scene.add(l); tracers.push({ l, t: 0.08 });
+  }
+  function shoot() {
+    me.ammo--; me.cool = 1 / W.rate; flash.intensity = 3;
+    gun.position.z = -0.38;
+    const origin = camera.getWorldPosition(new THREE.Vector3());
+    const dir0 = camera.getWorldDirection(new THREE.Vector3());
+    const hitsP = {}, hitsE = {};
+    const lines = [];
+    for (let i = 0; i < W.pellets; i++) {
+      const dir = dir0.clone().add(new THREE.Vector3((Math.random() - 0.5), (Math.random() - 0.5), (Math.random() - 0.5)).multiplyScalar(W.spread * 2)).normalize();
+      ray.set(origin, dir); ray.far = W.range;
+      const hit = ray.intersectObjects(hitMeshes, false).find(h => h.object.userData.player !== net.id);
+      const end = hit ? hit.point : origin.clone().addScaledVector(dir, W.range);
+      const muzzle = gun.localToWorld(new THREE.Vector3(0, 0, -0.3));
+      tracer(muzzle, end, wColor); lines.push([muzzle.toArray(), end.toArray()]);
+      if (!hit) continue;
+      const u = hit.object.userData;
+      if (u.player && mode === 'pvp' && others[u.player]?.alive) hitsP[u.player] = (hitsP[u.player] || 0) + W.dmg;
+      if (u.enemy) hitsE[u.enemy] = (hitsE[u.enemy] || 0) + W.dmg;
+    }
+    net.send({ t: 'shot', lines, c: '#' + wColor.getHexString() });
+    for (const [pid, dmg] of Object.entries(hitsP)) { net.sendTo(pid, { t: 'hit', dmg }); hitMark(); }
+    for (const [eid, dmg] of Object.entries(hitsE)) {
+      hitMark();
+      if (isHost) damageEnemy(eid, dmg, net.id); else net.sendTo(net.leaderId, { t: 'ehit', eid, dmg });
+    }
+    if (me.ammo <= 0) reload();
+  }
+  function hitMark() { const h = hud('hitmark'); h.classList.remove('on'); void h.offsetWidth; h.classList.add('on'); }
+
+  function damageEnemy(eid, dmg, by) {
+    const e = enemies[eid]; if (!e) return;
+    e.hp -= dmg;
+    if (e.hp <= 0) {
+      removeEnemy(eid);
+      addKill(by);
+      net.send({ t: 'ekill', eid, by });
+    }
+  }
+  function addKill(by) {
+    const s = scores[by]; if (s) s.kills++;
+  }
+
+  function takeDamage(dmg, from) {
+    if (!me.alive) return;
+    me.hp -= dmg;
+    hud('dmg').classList.remove('on'); void hud('dmg').offsetWidth; hud('dmg').classList.add('on');
+    if (me.hp <= 0) {
+      me.alive = false; me.hp = 0; me.respawnT = mode === 'pvp' ? 3 : 5;
+      myScore.deaths++;
+      if (from && scores[from]) scores[from].kills++;
+      net.send({ t: 'dead', by: from });
+      feed(`${from ? (scores[from]?.name || '敵') : '敵'} → ${name}`);
+      if (mode === 'pve') loseLife();
+    }
+  }
+  function loseLife() {
+    if (!isHost) return;
+    pve.lives--;
+    net.send({ t: 'lives', lives: pve.lives });
+    if (pve.lives <= 0) endPve(false);
+  }
+  function endPve(win) {
+    if (pve.over) return; pve.over = true;
+    net.send({ t: 'pveEnd', win, wave: pve.wave });
+    finish(win ? 'clear' : 'over');
+  }
+
+  // ---- 受信 ----
+  net.on('st', (m, pid) => {
+    const o = otherOf(pid, m.n);
+    o.target.fromArray(m.p); o.yaw = m.y; o.alive = m.a;
+    o.g.visible = m.a;
+    scores[pid] ||= { name: m.n, kills: 0, deaths: 0 };
+  });
+  net.on('shot', m => { for (const [a, b] of m.lines) tracer(new THREE.Vector3(...a), new THREE.Vector3(...b), m.c); });
+  net.on('hit', (m, pid) => takeDamage(m.dmg, m.enemy ? null : pid));
+  net.on('dead', (m, pid) => {
+    const s = scores[pid]; if (s) s.deaths++;
+    if (m.by && scores[m.by]) scores[m.by].kills++;
+    feed(`${m.by ? (scores[m.by]?.name || '?') : '敵'} → ${s?.name || '?'}`);
+    if (mode === 'pve') loseLife();
+  });
+  net.on('ehit', (m, pid) => { if (isHost) damageEnemy(m.eid, m.dmg, pid); });
+  net.on('ekill', m => { removeEnemy(m.eid); addKill(m.by); });
+  net.on('es', m => {
+    if (isHost) return;
+    const seen = new Set();
+    for (const [id, x, z, hp, max] of m.e) {
+      seen.add(id);
+      const e = enemies[id] || (enemies[id] = enemyMesh(id, max));
+      e.pos.set(x, 0, z); e.hp = hp;
+    }
+    for (const id of Object.keys(enemies)) if (!seen.has(id)) removeEnemy(id);
+    pve.wave = m.w; pve.lives = m.l;
+  });
+  net.on('lives', m => { pve.lives = m.lives; });
+  net.on('pveEnd', m => { pve.over = true; pve.wave = m.wave; finish(m.win ? 'clear' : 'over'); });
+  net.on('leave', (m, pid) => {
+    const o = others[pid]; if (!o) return;
+    scene.remove(o.g); hitMeshes.splice(hitMeshes.indexOf(o.body), 1); delete others[pid];
+  });
+
+  function feed(text) {
+    const d = document.createElement('div'); d.textContent = text; hud('feed').prepend(d);
+    setTimeout(() => d.remove(), 4000);
+  }
+
+  // ---- 移動と当たり判定 ----
+  function collide(p, dy) {
+    let ground = 0;
+    for (const s of solids) {
+      const inX = p.x > s.min.x - 0.35 && p.x < s.max.x + 0.35;
+      const inZ = p.z > s.min.z - 0.35 && p.z < s.max.z + 0.35;
+      if (!inX || !inZ) continue;
+      if (p.y >= s.max.y - 0.3 && dy <= 0) { ground = Math.max(ground, s.max.y); continue; }
+      if (p.y + 1.7 < s.min.y) continue;
+      // 一番浅い方向に押し出す
+      const dx1 = s.max.x + 0.35 - p.x, dx2 = p.x - (s.min.x - 0.35);
+      const dz1 = s.max.z + 0.35 - p.z, dz2 = p.z - (s.min.z - 0.35);
+      const m = Math.min(dx1, dx2, dz1, dz2);
+      if (m === dx1) p.x += dx1; else if (m === dx2) p.x -= dx2; else if (m === dz1) p.z += dz1; else p.z -= dz2;
+    }
+    return ground;
+  }
+
+  // ---- ループ ----
+  let last = performance.now(), sendT = 0, timeLeft = PVP_TIME, raf = 0;
+  function frame(now) {
+    if (!running) return;
+    const dt = Math.max(0, Math.min(0.05, (now - last) / 1000)); last = now;
+    raf = requestAnimationFrame(frame);
+
+    // 自分
+    if (me.alive) {
+      const f = (keys.KeyW ? 1 : 0) - (keys.KeyS ? 1 : 0), s = (keys.KeyD ? 1 : 0) - (keys.KeyA ? 1 : 0);
+      const sp = (keys.ShiftLeft ? 8 : 5.5) * dt;
+      const fx = -Math.sin(me.yaw), fz = -Math.cos(me.yaw);
+      let mx = fx * f + Math.cos(me.yaw) * s, mz = fz * f - Math.sin(me.yaw) * s;
+      const l = Math.hypot(mx, mz) || 1;
+      me.pos.x += mx / l * sp * (f || s ? 1 : 0); me.pos.z += mz / l * sp * (f || s ? 1 : 0);
+      if (keys.Space && me.onGround) { me.vy = 6.5; me.onGround = false; }
+      me.vy -= 18 * dt; me.pos.y += me.vy * dt;
+      const g = collide(me.pos, me.vy);
+      if (me.pos.y <= g) { me.pos.y = g; me.vy = 0; me.onGround = true; } else me.onGround = false;
+      me.pos.x = Math.max(-SIZE + 1, Math.min(SIZE - 1, me.pos.x)); me.pos.z = Math.max(-SIZE + 1, Math.min(SIZE - 1, me.pos.z));
+
+      me.cool -= dt;
+      if (me.reloadT > 0) { me.reloadT -= dt; if (me.reloadT <= 0) { me.reloadT = 0; me.ammo = W.mag; } }
+      else if (mouseDown && me.cool <= 0 && me.ammo > 0 && document.pointerLockElement === canvas) {
+        shoot();
+        if (W.rate < 2) mouseDown = false; // 単発系は押し直し
+      }
+    } else {
+      me.respawnT -= dt;
+      if (me.respawnT <= 0 && !(mode === 'pve' && pve.lives <= 0)) spawn();
+    }
+    camera.position.set(me.pos.x, me.pos.y + 1.6, me.pos.z);
+    camera.rotation.set(me.pitch, me.yaw, 0, 'YXZ');
+    gun.position.z += (-0.45 - gun.position.z) * Math.min(1, dt * 14);
+    flash.intensity *= 0.6;
+    gun.visible = me.alive;
+
+    // 他プレイヤー
+    for (const o of Object.values(others)) {
+      o.g.position.lerp(o.target, Math.min(1, dt * 12));
+      o.g.rotation.y = o.yaw;
+    }
+
+    // 敵
+    if (mode === 'pve') {
+      if (isHost && !pve.over) {
+        if (!Object.keys(enemies).length) {
+          if (pve.wave >= PVE_WAVES) endPve(true);
+          else { pve.waveT -= dt; if (pve.waveT <= 0) { pve.waveT = 4; spawnWave(); } }
+        }
+        const targets = [{ id: net.id, p: me.pos, alive: me.alive }, ...Object.entries(others).map(([id, o]) => ({ id, p: o.g.position, alive: o.alive }))].filter(t => t.alive);
+        for (const e of Object.values(enemies)) {
+          let best = null, bd = 1e9;
+          for (const t of targets) { const d = e.pos.distanceTo(t.p); if (d < bd) { bd = d; best = t; } }
+          e.atk -= dt;
+          if (!best) continue;
+          if (bd > 1.3) {
+            const dir = best.p.clone().sub(e.pos).setY(0).normalize();
+            e.pos.addScaledVector(dir, (e.max > 200 ? 2.2 : 3.2 + pve.wave * 0.15) * dt);
+            collide(e.pos, 0);
+          } else if (e.atk <= 0) {
+            e.atk = 0.8;
+            const dmg = e.max > 200 ? 30 : 10 + pve.wave;
+            if (best.id === net.id) takeDamage(dmg, null); else net.sendTo(best.id, { t: 'hit', dmg, enemy: true });
+          }
+        }
+      }
+      for (const e of Object.values(enemies)) {
+        e.g.position.lerp(e.pos, isHost ? 1 : Math.min(1, dt * 10));
+        e.body.scale.y = 0.6 + 0.4 * Math.max(0, e.hp / e.max);
+      }
+    }
+
+    // 弾の線
+    for (let i = tracers.length - 1; i >= 0; i--) {
+      const t = tracers[i]; t.t -= dt; t.l.material.opacity = Math.max(0, t.t / 0.08);
+      if (t.t <= 0) { scene.remove(t.l); t.l.geometry.dispose(); tracers.splice(i, 1); }
+    }
+
+    // 送信（15回/秒）
+    sendT -= dt;
+    if (sendT <= 0) {
+      sendT = 1 / 15;
+      net.send({ t: 'st', n: name, p: me.pos.toArray().map(v => +v.toFixed(2)), y: +me.yaw.toFixed(2), a: me.alive });
+      if (mode === 'pve' && isHost) net.send({ t: 'es', w: pve.wave, l: pve.lives, e: Object.entries(enemies).map(([id, e]) => [id, +e.pos.x.toFixed(2), +e.pos.z.toFixed(2), Math.round(e.hp), e.max]) });
+    }
+
+    // 時間と勝敗
+    if (mode === 'pvp') {
+      timeLeft -= dt;
+      if (timeLeft <= 0) return finish('time');
+      if (Object.values(scores).some(s => s.kills >= PVP_KILLS)) return finish('kills');
+    }
+
+    drawHud();
+    resize();
+    renderer.render(scene, camera);
+  }
+
+  function drawHud() {
+    hud('hpBar').style.width = me.hp + '%';
+    hud('hpText').textContent = Math.ceil(me.hp);
+    hud('ammo').textContent = me.reloadT > 0 ? 'RELOAD' : `${me.ammo} / ${W.mag}`;
+    hud('wname').textContent = weapon.name;
+    hud('wname').style.color = RARITIES[weapon.r].color;
+    hud('dead').hidden = me.alive;
+    hud('dead').textContent = mode === 'pve' && pve.lives <= 0 ? '全滅…' : `復活まで ${Math.ceil(Math.max(0, me.respawnT))}`;
+    if (mode === 'pvp') {
+      const t = Math.max(0, Math.ceil(timeLeft));
+      hud('top').textContent = `FFA  ${Math.floor(t / 60)}:${String(t % 60).padStart(2, '0')}  ·  ${myScore.kills} / ${PVP_KILLS} キル`;
+    } else {
+      hud('top').textContent = `WAVE ${pve.wave} / ${PVE_WAVES}  ·  残機 ${pve.lives}  ·  敵 ${Object.keys(enemies).length}`;
+    }
+    const b = hud('board'); b.hidden = !showBoard;
+    if (showBoard) b.innerHTML = boardHtml();
+  }
+  function boardHtml() {
+    return '<table><tr><th>名前</th><th>キル</th><th>デス</th></tr>' +
+      Object.values(scores).sort((a, b) => b.kills - a.kills).map(s => `<tr><td>${esc(s.name)}</td><td>${s.kills}</td><td>${s.deaths}</td></tr>`).join('') + '</table>';
+  }
+
+  let lw = 0, lh = 0;
+  function resize() {
+    const w = canvas.clientWidth, h = canvas.clientHeight;
+    if (w === lw && h === lh) return; lw = w; lh = h;
+    renderer.setSize(w, h, false); camera.aspect = w / h; camera.updateProjectionMatrix();
+  }
+
+  function finish(reason) {
+    if (!running) return;
+    running = false;
+    cancelAnimationFrame(raf);
+    removeEventListener('keydown', onKey); removeEventListener('keyup', onKey);
+    removeEventListener('mousemove', onMove); canvas.removeEventListener('mousedown', onDown); removeEventListener('mouseup', onUp);
+    document.removeEventListener('pointerlockchange', onLock);
+    for (const t of ['st', 'shot', 'hit', 'dead', 'ehit', 'ekill', 'es', 'lives', 'pveEnd', 'leave']) delete net.handlers[t];
+    if (document.pointerLockElement) document.exitPointerLock();
+    renderer.dispose();
+    root.hidden = true;
+    const ranking = Object.values(scores).sort((a, b) => b.kills - a.kills);
+    onEnd({ reason, mode, kills: myScore.kills, deaths: myScore.deaths, wave: pve.wave, win: mode === 'pvp' ? ranking[0] === myScore : reason === 'clear', board: boardHtml() });
+  }
+
+  raf = requestAnimationFrame(frame);
+  canvas.requestPointerLock?.()?.catch?.(() => {});
+}
+
+export function esc(s) { return String(s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c])); }

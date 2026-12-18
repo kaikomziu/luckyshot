@@ -1,0 +1,86 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>LUCKYSHOT</title>
+<link rel="stylesheet" href="css/style.css">
+<script type="importmap">{ "imports": { "three": "https://esm.sh/three@0.170.0" } }</script>
+</head>
+<body>
+<div id="home">
+  <header>
+    <h1>LUCKY<span>SHOT</span></h1>
+    <label class="nm">名前 <input id="name" maxlength="14"></label>
+  </header>
+
+  <main>
+    <section class="panel roll">
+      <div id="result" class="result"><div class="rr">ROLL!</div><div class="rn">ボタンかスペースキーで武器を引く</div></div>
+      <button id="rollBtn" class="big"><span id="rollFill"></span><b>ROLL</b></button>
+      <div class="row">
+        <button id="autoBtn" class="sub">オートロール</button>
+        <div class="luck">運 <b id="luck">×1</b></div>
+      </div>
+      <p id="luckNote" class="note"></p>
+      <div class="stat"><span>総ロール <b id="rolls">0</b></span><span>最高 <b id="best">Common</b></span></div>
+      <h3>確率（いまの運で）</h3>
+      <ul id="odds" class="odds"></ul>
+    </section>
+
+    <section class="panel">
+      <h3>装備中</h3>
+      <div id="equip" class="equip"></div>
+      <div class="invHead"><h3>所持品 <small id="invCount"></small></h3><button id="dumpBtn" class="sub small">弱いのを捨てる</button></div>
+      <div id="inv" class="inv"></div>
+    </section>
+
+    <section class="panel">
+      <h3>パーティ</h3>
+      <div id="partyOut">
+        <button id="createBtn" class="sub wide">パーティを作る</button>
+        <div class="row"><input id="codeIn" placeholder="招待コード" maxlength="5"><button id="joinBtn" class="sub">参加</button></div>
+      </div>
+      <div id="partyIn" hidden>
+        <div class="code">コード <b id="code"></b> <button id="copyBtn" class="sub small">コピー</button></div>
+        <ul id="members" class="members"></ul>
+        <button id="leaveBtn" class="sub small">抜ける</button>
+      </div>
+      <p id="partyMsg" class="note"></p>
+      <h3>モード</h3>
+      <div class="modes">
+        <button data-mode="pvp" class="mode"><b>PvP</b><small>全員敵のFFA・3分 / 15キル</small></button>
+        <button data-mode="pve" class="mode"><b>協力 PvE</b><small>8ウェーブを耐えきる</small></button>
+      </div>
+      <button id="startBtn" class="big go">ソロで出撃</button>
+      <p class="note">試合でキルするとラックブースト（運×3のロール）がもらえます。</p>
+    </section>
+  </main>
+
+  <footer>LUCKYSHOT <span id="ver"></span> · 制作：かるわか · AI（Claude Code）で作成</footer>
+</div>
+
+<div id="flash" class="flash" hidden></div>
+
+<div id="game" hidden>
+  <canvas id="view"></canvas>
+  <div class="cross"></div>
+  <div id="hitmark" class="hitmark"></div>
+  <div id="dmg" class="dmgfx"></div>
+  <div id="top" class="top"></div>
+  <div id="feed" class="feed"></div>
+  <div class="hp"><div id="hpBar"></div><span id="hpText"></span></div>
+  <div class="ammoBox"><div id="wname"></div><div id="ammo"></div></div>
+  <div id="dead" class="deadMsg" hidden></div>
+  <div id="board" class="board" hidden></div>
+  <div id="lockHint" class="lockHint">クリックで操作開始<br><small>WASD 移動 · Shift ダッシュ · Space ジャンプ · 左クリック 射撃 · R リロード · Tab 順位</small></div>
+  <button id="quitBtn" class="quit">抜ける</button>
+</div>
+
+<div id="resModal" class="modal" hidden>
+  <div class="box"><h2 id="resTitle"></h2><div id="resBody"></div><button id="resClose" class="big">ホームへ</button></div>
+</div>
+
+<script type="module" src="js/main.js"></script>
+</body>
+</html>

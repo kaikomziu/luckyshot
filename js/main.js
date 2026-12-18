@@ -3,7 +3,7 @@ import { RARITIES, TYPES, loadSave, save, roll, stats, oneIn } from './gacha.js'
 import { Net } from './net.js';
 import { startGame, esc } from './game.js';
 
-export const VERSION = '0.3.0';
+export const VERSION = '0.4.0';
 const ROLL_CD = 1.2; // ガチャの待ち時間（秒）
 
 const $ = id => document.getElementById(id);
@@ -46,7 +46,7 @@ function showResult(w) {
   const r = RARITIES[w.r];
   const card = $('result');
   card.style.setProperty('--c', r.color);
-  card.innerHTML = `<div class="rr">${r.name}</div><div class="rn">${esc(w.name)}</div><div class="ro">${oneIn(w.r)}</div>`;
+  card.innerHTML = `<div class="rr">${r.name.toUpperCase()}</div><div class="rn">${esc(w.name)}</div><div class="ro">${oneIn(w.r)}</div>`;
   card.classList.remove('pop'); void card.offsetWidth; card.classList.add('pop');
   if (w.r >= 3) {
     const f = $('flash');
@@ -74,6 +74,7 @@ let lastT = performance.now();
 function render() {
   const l = luck();
   $('luck').textContent = '×' + l;
+  $('boostN').textContent = S.boosts;
   $('luckNote').textContent = [(S.rolls + 1) % 10 === 0 ? '10回目ボーナス ×2' : `あと${10 - (S.rolls + 1) % 10}回で ×2`, S.boosts > 0 ? `ブースト ×3（残り ${S.boosts}）` : ''].filter(Boolean).join(' · ');
   $('rolls').textContent = S.rolls.toLocaleString();
   $('best').textContent = RARITIES[S.best].name;
@@ -84,24 +85,42 @@ function render() {
   const eq = S.inv.find(w => w.id === S.equip) || S.inv[0];
   S.equip = eq.id;
   const st = stats(eq);
+  // ロビー中央の大きな武器カード
+  const bar = (label, v, max, txt) => `<div class="hbar"><span>${label}</span><i style="--w:${Math.min(100, v / max * 100)}%"></i><b>${txt}</b></div>`;
+  $('lobbyEquip').style.setProperty('--c', RARITIES[eq.r].color);
+  $('lobbyEquip').innerHTML = `<div class="hr">${RARITIES[eq.r].name.toUpperCase()}</div><div class="hn">${esc(eq.name)}</div><div class="hc">${TYPES[eq.type].cat}</div>
+    <div class="hbars">${bar('威力', st.dmg * st.pellets, 200, st.dmg + (st.pellets > 1 ? '×' + st.pellets : ''))}${bar('連射', st.rate, 20, st.rate)}${st.melee ? bar('間合い', st.range, 4, st.range + 'm') : bar('弾数', st.mag, 120, st.mag)}${bar('移動', st.speed, 1.25, '×' + st.speed)}</div>
+    <button class="btn small hgo" data-go="locker">ロッカーで変える</button>`;
   $('equip').style.setProperty('--c', RARITIES[eq.r].color);
   $('equip').innerHTML = `<div class="en">${esc(eq.name)}</div><div class="er">${RARITIES[eq.r].name} · ${TYPES[eq.type].cat}</div>
     <div class="es"><span>威力 ${st.dmg}${st.pellets > 1 ? '×' + st.pellets : ''}</span><span>連射 ${st.rate}/秒</span>${st.melee ? `<span>間合い ${st.range}m</span><span>移動 ×${st.speed}</span>` : `<span>弾 ${st.mag}</span><span>リロード ${st.reload.toFixed(1)}秒</span>`}</div>`;
 
-  const sorted = [...S.inv].sort((a, b) => b.r - a.r);
+  const cats = ['すべて', ...new Set(Object.values(TYPES).map(t => t.cat))];
+  $('catFilter').innerHTML = cats.map(c => `<button class="${c === cat ? 'on' : ''}" data-cat="${c}">${c}</button>`).join('');
+  const sorted = [...S.inv].filter(w => cat === 'すべて' || TYPES[w.type].cat === cat).sort((a, b) => b.r - a.r);
   $('inv').innerHTML = sorted.map(w => `<button class="item${w.id === S.equip ? ' eq' : ''}" data-id="${w.id}" style="--c:${RARITIES[w.r].color}">
-    <b>${esc(w.name)}</b><small>${RARITIES[w.r].name} · ${TYPES[w.type].cat}</small></button>`).join('');
+    <span class="ic">${esc(TYPES[w.type].name)}</span><b>${esc(w.name)}</b><small>${RARITIES[w.r].name} · ${TYPES[w.type].cat}</small></button>`).join('');
   $('invCount').textContent = `${S.inv.length} / 120`;
 }
+let cat = 'すべて';
+$('catFilter').onclick = e => { const b = e.target.closest('[data-cat]'); if (b) { cat = b.dataset.cat; render(); } };
+// タブ切り替え
+function showTab(t) {
+  for (const b of document.querySelectorAll('.tab')) b.classList.toggle('on', b.dataset.tab === t);
+  for (const p of document.querySelectorAll('.page')) p.hidden = p.dataset.page !== t;
+}
+for (const b of document.querySelectorAll('.tab')) b.onclick = () => showTab(b.dataset.tab);
+document.addEventListener('click', e => { const g = e.target.closest('[data-go]'); if (g) showTab(g.dataset.go); });
 $('inv').onclick = e => {
   const b = e.target.closest('.item'); if (!b) return;
-  S.equip = b.dataset.id; save(S); render(); net.update({ weapon: curWeapon().name, r: curWeapon().r });
+  S.equip = b.dataset.id; save(S); render(); renderParty(); net.update({ weapon: curWeapon().name, r: curWeapon().r });
 };
 $('dumpBtn').onclick = () => {
   const n = S.inv.filter(w => w.r <= 1 && w.id !== S.equip).length;
   if (!n || !confirm(`Common と Uncommon を ${n} 個捨てます。よろしいですか？`)) return;
   S.inv = S.inv.filter(w => w.r > 1 || w.id === S.equip); save(S); render();
 };
+$('slots').onclick = e => { if (e.target.closest('.add')) { if (net.inParty) navigator.clipboard?.writeText(net.code).then(() => $('partyMsg').textContent = 'コードをコピーしました'); else $('createBtn').click(); } };
 function curWeapon() { return S.inv.find(w => w.id === S.equip) || S.inv[0]; }
 
 // ---- パーティ ----
@@ -127,6 +146,13 @@ function renderParty() {
   const inP = net.inParty;
   $('partyOut').hidden = inP; $('partyIn').hidden = !inP;
   for (const b of document.querySelectorAll('[data-mode]')) b.classList.toggle('on', b.dataset.mode === mode);
+  // ロビーの4人分の枠
+  const list = inP ? Object.entries(net.members) : [[net.id, { name: S.name, weapon: curWeapon().name }]];
+  $('slots').innerHTML = Array.from({ length: 4 }, (_, i) => {
+    const m = list[i];
+    if (!m) return `<div class="slot add" title="パーティに招待">＋</div>`;
+    return `<div class="slot filled${m[0] === net.id ? ' me' : ''}">${esc(m[1].name)}<small>${esc(m[1].weapon || '')}</small></div>`;
+  }).join('');
   if (!inP) { $('startBtn').textContent = 'ソロで出撃'; $('startBtn').disabled = false; return; }
   $('code').textContent = net.code;
   const lead = net.leaderId;
@@ -156,6 +182,7 @@ function onEnd(r) {
   S.boosts += gain; save(S); render();
   const title = r.reason === 'quit' ? '途中で抜けました' : r.mode === 'pvp' ? (r.win ? '優勝！' : '試合終了') : (r.win ? 'クリア！' : `WAVE ${r.wave} で全滅`);
   $('resTitle').textContent = title;
+  showTab('lobby');
   $('resBody').innerHTML = `${r.board}<p>${r.kills} キル → ラックブースト <b>+${gain}</b> 回（運 ×3）</p>`;
   $('resModal').hidden = false;
 }

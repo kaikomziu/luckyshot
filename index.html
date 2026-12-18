@@ -4,58 +4,96 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>LUCKYSHOT</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Lilita+One&family=M+PLUS+Rounded+1c:wght@500;800;900&display=swap">
 <link rel="stylesheet" href="css/style.css">
 <script type="importmap">{ "imports": { "three": "https://esm.sh/three@0.170.0" } }</script>
 </head>
 <body>
 <div id="home">
-  <header>
-    <h1>LUCKY<span>SHOT</span></h1>
-    <label class="nm">名前 <input id="name" maxlength="14"></label>
+  <header class="topbar">
+    <div class="logo">LUCKY<span>SHOT</span></div>
+    <nav class="tabs">
+      <button class="tab on" data-tab="lobby">ロビー</button>
+      <button class="tab" data-tab="gacha">ガチャ</button>
+      <button class="tab" data-tab="locker">ロッカー</button>
+    </nav>
+    <div class="chips">
+      <div class="chip luckChip">運 <b id="luck">×1</b></div>
+      <div class="chip">ブースト <b id="boostN">0</b></div>
+      <label class="chip nameChip"><input id="name" maxlength="14" aria-label="名前"></label>
+    </div>
   </header>
 
-  <main>
-    <section class="panel roll">
-      <div id="result" class="result"><div class="rr">ROLL!</div><div class="rn">ボタンかスペースキーで武器を引く</div></div>
-      <button id="rollBtn" class="big"><span id="rollFill"></span><b>ROLL</b></button>
-      <div class="row">
-        <button id="autoBtn" class="sub">オートロール</button>
-        <div class="luck">運 <b id="luck">×1</b></div>
-      </div>
-      <p id="luckNote" class="note"></p>
-      <div class="stat"><span>総ロール <b id="rolls">0</b></span><span>最高 <b id="best">Common</b></span></div>
-      <h3>確率（いまの運で）</h3>
-      <ul id="odds" class="odds"></ul>
-    </section>
+  <!-- ロビー -->
+  <section class="page lobby" data-page="lobby">
+    <div class="stage">
+      <div class="spot"></div>
+      <div id="lobbyEquip" class="hero"></div>
+      <div id="slots" class="slots"></div>
+    </div>
 
-    <section class="panel">
-      <h3>装備中</h3>
-      <div id="equip" class="equip"></div>
-      <div class="invHead"><h3>所持品 <small id="invCount"></small></h3><button id="dumpBtn" class="sub small">弱いのを捨てる</button></div>
-      <div id="inv" class="inv"></div>
-    </section>
+    <div class="lobbyLeft">
+      <div class="card partyCard">
+        <div class="cardTitle">パーティ</div>
+        <div id="partyOut">
+          <button id="createBtn" class="btn blue wide">パーティを作る</button>
+          <div class="row"><input id="codeIn" placeholder="招待コード" maxlength="5"><button id="joinBtn" class="btn">参加</button></div>
+        </div>
+        <div id="partyIn" hidden>
+          <div class="code"><span>コード</span><b id="code"></b><button id="copyBtn" class="btn small">コピー</button></div>
+          <ul id="members" class="members"></ul>
+          <button id="leaveBtn" class="btn small dark">パーティを抜ける</button>
+        </div>
+        <p id="partyMsg" class="note"></p>
+      </div>
+    </div>
 
-    <section class="panel">
-      <h3>パーティ</h3>
-      <div id="partyOut">
-        <button id="createBtn" class="sub wide">パーティを作る</button>
-        <div class="row"><input id="codeIn" placeholder="招待コード" maxlength="5"><button id="joinBtn" class="sub">参加</button></div>
-      </div>
-      <div id="partyIn" hidden>
-        <div class="code">コード <b id="code"></b> <button id="copyBtn" class="sub small">コピー</button></div>
-        <ul id="members" class="members"></ul>
-        <button id="leaveBtn" class="sub small">抜ける</button>
-      </div>
-      <p id="partyMsg" class="note"></p>
-      <h3>モード</h3>
+    <div class="lobbyRight">
       <div class="modes">
-        <button data-mode="pvp" class="mode"><b>PvP</b><small>全員敵のFFA・3分 / 15キル</small></button>
-        <button data-mode="pve" class="mode"><b>協力 PvE</b><small>8ウェーブを耐えきる</small></button>
+        <button data-mode="pvp" class="mode pvp"><i>PvP</i><b>フリーフォーオール</b><small>全員敵・3分 / 15キル</small></button>
+        <button data-mode="pve" class="mode pve"><i>PvE</i><b>協力サバイバル</b><small>8ウェーブを耐えきる</small></button>
       </div>
-      <button id="startBtn" class="big go">ソロで出撃</button>
-      <p class="note">試合でキルするとラックブースト（運×3のロール）がもらえます。</p>
-    </section>
-  </main>
+      <button id="startBtn" class="play">ソロで出撃</button>
+      <p class="note right">キルするとラックブースト（運×3）がもらえる</p>
+    </div>
+  </section>
+
+  <!-- ガチャ -->
+  <section class="page gacha" data-page="gacha" hidden>
+    <div class="rollCol">
+      <div id="result" class="result"><div class="rr">READY</div><div class="rn">ROLL を押して武器を引こう</div></div>
+      <button id="rollBtn" class="rollBtn"><span id="rollFill"></span><b>ROLL</b></button>
+      <div class="row center">
+        <button id="autoBtn" class="btn">オートロール</button>
+        <span class="kbd">スペースキーでも引ける</span>
+      </div>
+      <p id="luckNote" class="note center"></p>
+      <div class="statRow">
+        <div><small>総ロール</small><b id="rolls">0</b></div>
+        <div><small>最高レア</small><b id="best">Common</b></div>
+      </div>
+    </div>
+    <div class="card oddsCard">
+      <div class="cardTitle">確率（いまの運）</div>
+      <ul id="odds" class="odds"></ul>
+    </div>
+  </section>
+
+  <!-- ロッカー -->
+  <section class="page locker" data-page="locker" hidden>
+    <div class="lockerMain">
+      <div class="lockerHead">
+        <div id="catFilter" class="filters"></div>
+        <div class="row"><small id="invCount"></small><button id="dumpBtn" class="btn small dark">弱いのを捨てる</button></div>
+      </div>
+      <div id="inv" class="inv"></div>
+    </div>
+    <div class="card detail">
+      <div class="cardTitle">装備中</div>
+      <div id="equip" class="equip"></div>
+    </div>
+  </section>
 
   <footer>LUCKYSHOT <span id="ver"></span> · 制作：かるわか · AI（Claude Code）で作成</footer>
 </div>
